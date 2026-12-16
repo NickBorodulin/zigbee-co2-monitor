@@ -11,6 +11,7 @@ const calibrationCluster = {
     attributes: {
         temperatureCalibration: {name: 'temperatureCalibration', ID: 0x0001, type: Zcl.DataType.INT16, write: true, min: -50, max: 50},
         humidityCalibration: {name: 'humidityCalibration', ID: 0x0002, type: Zcl.DataType.INT16, write: true, min: -30, max: 30},
+        displayEnabled: {name: 'displayEnabled', ID: 0x0003, type: Zcl.DataType.BOOLEAN, write: true},
     },
     commands: {},
     commandsResponse: {},
@@ -81,6 +82,31 @@ const calibrationConverter = {
     },
 };
 
+const displayEnabledConverter = {
+    cluster: calibrationClusterName,
+    type: ['attributeReport', 'readResponse'],
+    convert: (model, msg) => {
+        const value = msg.data.displayEnabled;
+        if (value !== true && value !== false && value !== 0 && value !== 1) return;
+        return {display_enabled: value === true || value === 1 ? 'ON' : 'OFF'};
+    },
+};
+
+const setDisplayEnabled = {
+    key: ['display_enabled'],
+    convertSet: async (entity, key, value) => {
+        if (value !== 'ON' && value !== 'OFF') {
+            throw new Error(`Unsupported display state: ${value}`);
+        }
+        const enabled = value === 'ON';
+        await entity.write(calibrationClusterName, {displayEnabled: enabled});
+        return {state: {display_enabled: value}};
+    },
+    convertGet: async (entity) => {
+        await entity.read(calibrationClusterName, ['displayEnabled']);
+    },
+};
+
 const setCalibration = {
     key: ['device_temperature_calibration', 'device_humidity_calibration'],
     convertSet: async (entity, key, value) => {
@@ -108,8 +134,8 @@ export default {
     model: 'ESP32H2_CO2',
     vendor: 'Custom',
     description: 'ESP32-H2 SCD40 CO2 sensor',
-    fromZigbee: [temperatureConverter, humidityConverter, temperatureDisplayModeConverter, calibrationConverter],
-    toZigbee: [setTemperatureDisplayMode, setCalibration],
+    fromZigbee: [temperatureConverter, humidityConverter, temperatureDisplayModeConverter, calibrationConverter, displayEnabledConverter],
+    toZigbee: [setTemperatureDisplayMode, setCalibration, setDisplayEnabled],
     extend: [m.co2(), m.illuminance(), m.deviceAddCustomCluster(calibrationClusterName, calibrationCluster)],
     exposes: () => {
         return [
@@ -140,6 +166,7 @@ export default {
                 .withCategory('config').withLabel('Humidity calibration')
                 .withDescription('Absolute offset in percentage points, applied on the device and shown on its display.')
                 .withHomeAssistant({icon: 'mdi:wrench-clock'}),
+            e.switch().withLabel('Display').withState('display_enabled', false, 'Turn the device display on or off.', ea.ALL),
         ];
     },
     configure: async (device, coordinatorEndpoint, definition) => {
@@ -156,7 +183,7 @@ export default {
         const endpoint = device.getEndpoint(1);
         if (endpoint) {
             await endpoint.read('hvacUserInterfaceCfg', ['tempDisplayMode']);
-            await endpoint.read(calibrationClusterName, ['temperatureCalibration', 'humidityCalibration']);
+            await endpoint.read(calibrationClusterName, ['temperatureCalibration', 'humidityCalibration', 'displayEnabled']);
         }
     },
     ota: true,

@@ -95,7 +95,7 @@ The firmware creates endpoint 1 with these standard measurement clusters:
 | Relative humidity | `0x0405` |
 | Carbon dioxide | `0x040D` |
 | Temperature display mode | `0x0204` |
-| Device calibration (manufacturer-specific) | `0xFC00` |
+| Device calibration and display control (manufacturer-specific) | `0xFC00` |
 | OTA Upgrade client | `0x0019` |
 
 The device advertises manufacturer `Custom` and model `ESP32H2_CO2`. Zigbee2MQTT can expose the standard readings as device properties. Link quality is provided by the Zigbee network, not measured by the SCD40.
@@ -106,7 +106,7 @@ Hold the button on GPIO4 for at least 3 seconds to erase the device's Zigbee net
 
 ### Temperature and humidity settings
 
-Zigbee2MQTT exposes `Temperature unit`, `Temperature calibration`, and `Humidity calibration` as writable device settings. The temperature unit defaults to Celsius and controls the display. Calibration defaults to zero and is applied before values are sent to Zigbee and rendered on the display. Temperature correction is an absolute Celsius offset (−5 to +5 °C, step 0.1 °C); humidity correction is an absolute percentage-point offset (−30 to +30, step 1).
+Zigbee2MQTT exposes a `Display` switch and the writable settings `Temperature unit`, `Temperature calibration`, and `Humidity calibration`. The display switch turns the TFT output and backlight off or on; sensor measurement and Zigbee reporting continue while the display is off. Its state is saved across reboots and defaults to on. The temperature unit defaults to Celsius and controls the displayed unit. Calibration defaults to zero and is applied before values are sent to Zigbee and rendered on the display. Temperature correction is an absolute Celsius offset (−5 to +5 °C, step 0.1 °C); humidity correction is an absolute percentage-point offset (−30 to +30, step 1).
 
 For Home Assistant dashboards, use `sensor.co2_temperature_celsius` or `sensor.co2_temperature_fahrenheit` for a specific unit. These fixed-unit entities have no `temperature` device class, so Home Assistant does not convert their values to the installation's preferred unit. The device's display-unit selector and these entities are independent.
 

@@ -1,10 +1,10 @@
 [
   {
-    "fileVersion": 65543,
-    "fileSize": 1332062,
+    "fileVersion": 65544,
+    "fileSize": 1291518,
     "manufacturerCode": 4660,
     "imageType": 22136,
-    "sha512": "295a89b14f42d0b96a1817df8696344e3f627a641d0abd65dc3c6fa957e9f0d13eb596a90be3deeddae2ed67249655bca88ced2dacbcfb8f86c8b105efe7d546",
-    "url": "https://raw.githubusercontent.com/NickBorodulin/zigbee-co2-monitor/main/OTA/co2-00010007.ota"
+    "sha512": "d79617c9ee75af0c3b00571a8abc50135a22a31b031d171713dac4c0b4233fcc1ffda5660d840a9965c3fc61cbb2c12ee7579216648140f56004c1bc2edf7d51",
+    "url": "https://raw.githubusercontent.com/NickBorodulin/zigbee-co2-monitor/main/OTA/co2-00010008.ota"
   }
 ]

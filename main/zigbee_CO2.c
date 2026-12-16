@@ -73,7 +73,8 @@
 #define FIRST_ZIGBEE_REPORT_DELAY_MS 10000
 #define TEMP_SPIKE_THRESHOLD_C 2.0f
 #define TEMP_STEP_CANDIDATE_TOLERANCE_C 0.5f
-#define TEMP_STEP_CONFIRM_SAMPLES 3U
+/* SCD4x produces a new sample about every 5 s; confirm a new level for ~2 min. */
+#define TEMP_STEP_CONFIRM_SAMPLES 24U
 
 
 // ------------------------------------------------------------
@@ -131,11 +132,12 @@
 #define SENSOR_CALIBRATION_CLUSTER_ID   0xFC00U
 #define SENSOR_CALIBRATION_TEMP_ATTR_ID 0x0001U
 #define SENSOR_CALIBRATION_HUM_ATTR_ID  0x0002U
+#define SENSOR_DISPLAY_ENABLED_ATTR_ID  0x0003U
 
 /* Bump OTA_FILE_VERSION for every published image. Keep manufacturer/image
  * identifiers identical in the Zigbee OTA file and the Zigbee2MQTT index. */
 #define FW_APPLICATION_VERSION          1U
-#define OTA_FILE_VERSION                0x00010007UL
+#define OTA_FILE_VERSION                0x00010008UL
 #define OTA_MANUFACTURER_CODE           0x1234U
 #define OTA_IMAGE_TYPE                  0x5678U
 #define OTA_MAX_DATA_SIZE               223U
@@ -688,6 +690,7 @@ static esp_err_t zigbee_ota_action_handler(
  * attribute (cluster 0x0204, TemperatureDisplayMode attribute 0x0000). */
 static volatile bool display_fahrenheit;
 static volatile bool display_data_dirty;
+static volatile uint8_t display_enabled = 1U;
 static volatile int16_t temperature_calibration_tenths = 0;
 static volatile int16_t humidity_calibration_percent = 0;
 
@@ -723,6 +726,31 @@ static void load_temperature_display_mode(void)
     if (nvs_open("display", NVS_READONLY, &handle) == ESP_OK) {
         if (nvs_get_u8(handle, "temp_unit", &mode) == ESP_OK && mode <= 1U) {
             display_fahrenheit = (mode == 1U);
+        }
+        nvs_close(handle);
+    }
+}
+
+static void load_display_enabled(void)
+{
+    nvs_handle_t handle;
+    uint8_t enabled = 1U;
+    if (nvs_open("display", NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_u8(handle, "enabled", &enabled) == ESP_OK && enabled <= 1U) {
+            display_enabled = enabled;
+        }
+        nvs_close(handle);
+    }
+}
+
+static void save_display_enabled(uint8_t enabled)
+{
+    nvs_handle_t handle;
+    if (nvs_open("display", NVS_READWRITE, &handle) == ESP_OK) {
+        esp_err_t err = nvs_set_u8(handle, "enabled", enabled);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        if (err != ESP_OK) {
+            ESP_LOGW(ZIGBEE_TAG, "Could not persist display state: %s", esp_err_to_name(err));
         }
         nvs_close(handle);
     }
@@ -766,6 +794,21 @@ static esp_err_t zigbee_action_handler(
                 save_sensor_calibration("humidity", value);
                 display_data_dirty = true;
                 ESP_LOGI(ZIGBEE_TAG, "Humidity calibration set to %d %%", value);
+            }
+        }
+        if (attr_message->info.status == ESP_ZB_ZCL_STATUS_SUCCESS &&
+            attr_message->info.dst_endpoint == ZIGBEE_ENDPOINT &&
+            attr_message->info.cluster == SENSOR_CALIBRATION_CLUSTER_ID &&
+            attr_message->attribute.id == SENSOR_DISPLAY_ENABLED_ATTR_ID &&
+            attr_message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+            attr_message->attribute.data.value != NULL &&
+            attr_message->attribute.data.size >= sizeof(uint8_t)) {
+            const uint8_t enabled = *(const uint8_t *)attr_message->attribute.data.value;
+            if (enabled <= 1U) {
+                display_enabled = enabled;
+                save_display_enabled(enabled);
+                display_data_dirty = true;
+                ESP_LOGI(ZIGBEE_TAG, "Display %s via Zigbee", enabled ? "enabled" : "disabled");
             }
         }
         if (attr_message->info.status == ESP_ZB_ZCL_STATUS_SUCCESS &&
@@ -987,6 +1030,9 @@ static esp_err_t zigbee_create_device(void)
     ESP_ERROR_CHECK(esp_zb_custom_cluster_add_custom_attr(
         calibration_cluster, SENSOR_CALIBRATION_HUM_ATTR_ID, ESP_ZB_ZCL_ATTR_TYPE_S16,
         ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE, (void *)&humidity_calibration_percent));
+    ESP_ERROR_CHECK(esp_zb_custom_cluster_add_custom_attr(
+        calibration_cluster, SENSOR_DISPLAY_ENABLED_ATTR_ID, ESP_ZB_ZCL_ATTR_TYPE_BOOL,
+        ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE, (void *)&display_enabled));
     ESP_ERROR_CHECK(esp_zb_cluster_list_add_custom_cluster(
         cluster_list, calibration_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
 
@@ -2136,7 +2182,7 @@ static esp_err_t display_backlight_init(void)
     err = ledc_channel_config(&channel_config);
     if (err != ESP_OK) return err;
     backlight_pwm_ready = true;
-    backlight_set_brightness(BACKLIGHT_MAX_PERCENT);
+    backlight_set_brightness(display_enabled ? BACKLIGHT_MAX_PERCENT : 0U);
 
     const adc_oneshot_unit_init_cfg_t adc_unit_config = {
         .unit_id = ADC_UNIT_1,
@@ -2230,6 +2276,7 @@ static void display_task(void *arg)
     bool state_known = false;
     bool previous_joined = false;
     bool previous_joining = false;
+    bool previous_enabled = display_enabled != 0U;
     TickType_t last_blink = xTaskGetTickCount();
     const TickType_t blink_interval = pdMS_TO_TICKS(500);
 
@@ -2237,6 +2284,30 @@ static void display_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(100));
 
         const TickType_t now = xTaskGetTickCount();
+        const bool enabled = display_enabled != 0U;
+        if (!enabled) {
+            if (previous_enabled) {
+                backlight_set_brightness(0U);
+                const esp_err_t err = esp_lcd_panel_disp_on_off(display_panel, false);
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "Could not disable display output: %s", esp_err_to_name(err));
+                }
+                previous_enabled = false;
+            }
+            continue;
+        }
+
+        if (!previous_enabled) {
+            const esp_err_t err = esp_lcd_panel_disp_on_off(display_panel, true);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Could not enable display output: %s", esp_err_to_name(err));
+                continue;
+            }
+            previous_enabled = true;
+            display_force_full_refresh = true;
+            display_data_dirty = true;
+        }
+
         display_backlight_update_from_sensor(now);
         const bool joined = zigbee_network_joined;
         const bool joining = zigbee_network_joining;
@@ -2402,10 +2473,10 @@ static esp_err_t display_init(void)
     // Correct the left-right mirrored image on this GC9A01 module.
     err = esp_lcd_panel_mirror(display_panel, true, false);
     if (err != ESP_OK) return err;
-    err = esp_lcd_panel_disp_on_off(display_panel, true);
+    err = esp_lcd_panel_disp_on_off(display_panel, display_enabled != 0U);
     if (err != ESP_OK) return err;
 
-    return display_update();
+    return display_enabled ? display_update() : ESP_OK;
 }
 // ============================================================
 // CO2 status
@@ -2782,6 +2853,7 @@ void app_main(void)
     );
 
     load_temperature_display_mode();
+    load_display_enabled();
     load_sensor_calibration();
 
 
@@ -3084,48 +3156,61 @@ void app_main(void)
             continue;
         }
 
-        /* A single abrupt temperature jump is implausible for the SCD4x's
-         * slow thermal response. Reject it, but accept a stable new level
-         * after several consecutive readings to avoid locking out real changes. */
+        /* A sudden jump is implausible for the SCD4x's slow thermal response.
+         * Quarantine readings until temperature returns near the last accepted
+         * level, or a distinct new level remains stable for about 2 minutes. */
         if (!have_accepted_temperature) {
             last_accepted_temperature = temperature;
             have_accepted_temperature = true;
+        } else if (temperature_step_candidate_active) {
+            if (fabsf(temperature - last_accepted_temperature) <=
+                TEMP_STEP_CANDIDATE_TOLERANCE_C) {
+                /* The excursion has returned to the previous stable level. */
+                last_accepted_temperature = temperature;
+                temperature_step_candidate_active = false;
+                temperature_step_candidate_count = 0;
+            } else {
+                if (fabsf(temperature - temperature_step_candidate) >
+                    TEMP_STEP_CANDIDATE_TOLERANCE_C) {
+                    temperature_step_candidate = temperature;
+                    temperature_step_candidate_count = 1;
+                } else {
+                    temperature_step_candidate =
+                        (temperature_step_candidate * temperature_step_candidate_count + temperature) /
+                        (temperature_step_candidate_count + 1U);
+                    temperature_step_candidate_count++;
+                }
+
+                if (temperature_step_candidate_count < TEMP_STEP_CONFIRM_SAMPLES) {
+                    ESP_LOGW(TAG,
+                             "Quarantining temperature %.2f C (last accepted %.2f C); "
+                             "stable candidate %u/%u",
+                             temperature, last_accepted_temperature,
+                             (unsigned)temperature_step_candidate_count,
+                             (unsigned)TEMP_STEP_CONFIRM_SAMPLES);
+                    vTaskDelay(pdMS_TO_TICKS(250));
+                    continue;
+                }
+
+                ESP_LOGI(TAG,
+                         "Accepting stable new temperature level %.2f C after %u readings",
+                         temperature, (unsigned)temperature_step_candidate_count);
+                last_accepted_temperature = temperature;
+                temperature_step_candidate_active = false;
+                temperature_step_candidate_count = 0;
+            }
         } else if (fabsf(temperature - last_accepted_temperature) >
                    TEMP_SPIKE_THRESHOLD_C) {
-            if (!temperature_step_candidate_active ||
-                fabsf(temperature - temperature_step_candidate) >
-                    TEMP_STEP_CANDIDATE_TOLERANCE_C) {
-                temperature_step_candidate_active = true;
-                temperature_step_candidate = temperature;
-                temperature_step_candidate_count = 1;
-            } else {
-                temperature_step_candidate =
-                    (temperature_step_candidate * temperature_step_candidate_count + temperature) /
-                    (temperature_step_candidate_count + 1U);
-                temperature_step_candidate_count++;
-            }
-
-            if (temperature_step_candidate_count < TEMP_STEP_CONFIRM_SAMPLES) {
-                ESP_LOGW(TAG,
-                         "Discarding temperature jump %.2f C (last accepted %.2f C); "
-                         "candidate %u/%u",
-                         temperature, last_accepted_temperature,
-                         (unsigned)temperature_step_candidate_count,
-                         (unsigned)TEMP_STEP_CONFIRM_SAMPLES);
-                vTaskDelay(pdMS_TO_TICKS(250));
-                continue;
-            }
-
-            ESP_LOGI(TAG,
-                     "Accepting stable new temperature level %.2f C after %u readings",
-                     temperature, (unsigned)temperature_step_candidate_count);
-            last_accepted_temperature = temperature;
-            temperature_step_candidate_active = false;
-            temperature_step_candidate_count = 0;
+            temperature_step_candidate_active = true;
+            temperature_step_candidate = temperature;
+            temperature_step_candidate_count = 1;
+            ESP_LOGW(TAG,
+                     "Starting temperature spike quarantine: %.2f C (last accepted %.2f C)",
+                     temperature, last_accepted_temperature);
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
         } else {
             last_accepted_temperature = temperature;
-            temperature_step_candidate_active = false;
-            temperature_step_candidate_count = 0;
         }
 
         const float corrected_temperature =
