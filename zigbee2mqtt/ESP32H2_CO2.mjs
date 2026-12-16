@@ -88,19 +88,22 @@ const displayEnabledConverter = {
     convert: (model, msg) => {
         const value = msg.data.displayEnabled;
         if (value !== true && value !== false && value !== 0 && value !== 1) return;
-        return {display_enabled: value === true || value === 1 ? 'ON' : 'OFF'};
+        const state = value === true || value === 1 ? 'ON' : 'OFF';
+        // Publish both properties: the custom expose and the primary HA switch
+        // can then show the same device display state.
+        return {state, display_enabled: state};
     },
 };
 
 const setDisplayEnabled = {
-    key: ['display_enabled'],
+    key: ['state', 'display_enabled'],
     convertSet: async (entity, key, value) => {
         if (value !== 'ON' && value !== 'OFF') {
             throw new Error(`Unsupported display state: ${value}`);
         }
         const enabled = value === 'ON';
         await entity.write(calibrationClusterName, {displayEnabled: enabled});
-        return {state: {display_enabled: value}};
+        return {state: {[key]: value}};
     },
     convertGet: async (entity) => {
         await entity.read(calibrationClusterName, ['displayEnabled']);

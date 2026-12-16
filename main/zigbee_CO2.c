@@ -2306,6 +2306,9 @@ static void display_task(void *arg)
             previous_enabled = true;
             display_force_full_refresh = true;
             display_data_dirty = true;
+            // Restore the last ambient-light target immediately. The normal
+            // brightness fade remains active for subsequent sensor changes.
+            backlight_set_brightness(backlight_target_brightness_percent);
         }
 
         display_backlight_update_from_sensor(now);
